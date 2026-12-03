@@ -88,5 +88,5 @@ def stream_reading(system: str, user: str) -> Iterator[str]:
             if chunk.text:
                 yield chunk.text
     except Exception as e:
-        log.warning("Gemini call failed: %r", e)
+        log.warning("Gemini call failed: %s", repr(e).replace(key, "***"))  # never log the key
         raise LLMError(_explain(e)) from e

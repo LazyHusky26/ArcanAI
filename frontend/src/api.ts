@@ -37,7 +37,7 @@ export async function streamReading(
     return h.onError("Could not reach the server. Is the backend running?");
   }
   if (!res.ok || !res.body) {
-    const detail = res.status === 400 ? (await res.json()).detail : "Something went wrong.";
+    const detail = res.status === 400 || res.status === 429 ? (await res.json()).detail : "Something went wrong.";
     return h.onError(detail);
   }
 

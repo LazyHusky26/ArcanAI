@@ -1,4 +1,5 @@
 import json
+import threading
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -35,14 +36,17 @@ app.add_middleware(
 )
 
 
+_reading_slot = threading.Semaphore(1)
+
+
 class ReadingRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=2000)  # clean_question applies the real 500 limit
     spread: Literal[tuple(SPREADS)]  # only spreads that exist in spreads.json
     depth: Literal[tuple(DEPTH)] = "detailed"
 
 
 class SettingsUpdate(BaseModel):
-    model: str | None = Field(default=None, max_length=100)
+    model: str | None = Field(default=None, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")  # a plain model id
     cursor: bool | None = None
 
 
@@ -72,17 +76,26 @@ def reading(req: ReadingRequest):
         raise HTTPException(status_code=400, detail="Add your Gemini API key in Settings (top right) first.")
     if not settings.model():
         raise HTTPException(status_code=400, detail="Pick a model in Settings (top right) first.")
-    drawn = draw(req.spread)  # code draws the cards
-    prompt = build_prompt(question, req.spread, drawn, req.depth)  # retrieve notes + build prompt
+    # One reading at a time: each one uses the GPU and a paid Gemini call
+    if not _reading_slot.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="A reading is already being written. Wait for it to finish.")
+    try:
+        drawn = draw(req.spread)  # code draws the cards
+        prompt = build_prompt(question, req.spread, drawn, req.depth)  # retrieve notes + build prompt
+    except Exception:
+        _reading_slot.release()
+        raise
 
     def events():
-        yield _sse("cards", drawn)  # UI can flip the cards while the text is still being written
         try:
+            yield _sse("cards", drawn)  # UI can flip the cards while the text is still being written
             for piece in stream_reading(prompt["system"], prompt["user"]):
                 yield _sse("text", piece)
             yield _sse("done", {})
         except LLMError as e:
             yield _sse("error", str(e))
+        finally:
+            _reading_slot.release()
 
     return StreamingResponse(events(), media_type="text/event-stream")
 
